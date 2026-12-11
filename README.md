@@ -1,6 +1,6 @@
 # webdossier
 
-[![RepoShine 88/100](https://img.shields.io/badge/RepoShine-88%2F100-0b6e7a)](https://kindware.dev/reposhine/?repo=Brutus1066/webdossier)
+[![RepoShine 100/100](https://img.shields.io/badge/RepoShine-100%2F100-0b6e7a)](https://kindware.dev/reposhine/?repo=Brutus1066/webdossier)
 
 Everything about a website in one command: DNS, email security, TLS, headers, cookies, CORS, exposed files, domain registration and more. No API keys.
 
