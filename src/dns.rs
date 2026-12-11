@@ -148,9 +148,12 @@ impl Lookup for SystemDns {
     fn lookup(&self, name: &str, kind: &str) -> Answer {
         let answer = self.system(name, kind);
         match &answer {
-            Answer::Failed(why) if why.contains("truncated") && kind != "PTR" => {
-                self.over_https(name, kind)
-            }
+            // Long answers get cut short, time out or fail on some networks
+            // (home routers, WSL); DNS-over-HTTPS gets through.
+            Answer::Failed(_) if kind != "PTR" => match self.over_https(name, kind) {
+                Answer::Failed(_) => answer,
+                other => other,
+            },
             _ => answer,
         }
     }

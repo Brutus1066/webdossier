@@ -58,7 +58,7 @@ A public `package.json` or `composer.json` is reported too: run [depclaim](https
 
 ## How it asks
 
-It uses your computer's DNS servers. Some networks cut long DNS answers short and block DNS over TCP. When that happens, only that one question is asked again over DNS-over-HTTPS at Cloudflare.
+It uses your computer's DNS servers. Some networks cut long DNS answers short, time out on them or block DNS over TCP. When a question fails that way, only that one question is asked again over DNS-over-HTTPS at Cloudflare.
 
 Registration data comes from each registry's own RDAP service, found through IANA's list. A few country registries, such as .de, offer no RDAP, so their Domain section stays empty.
 
