@@ -1,0 +1,32 @@
+[package]
+name = "webdossier"
+version = "0.1.0"
+authors = ["LAZYFROG"]
+edition = "2024"
+rust-version = "1.89"
+description = "Everything about a website in one command: DNS, email security, TLS, headers, cookies, CORS, exposed files, domain registration and more. No API keys."
+repository = "https://github.com/Brutus1066/webdossier"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+keywords = ["osint", "recon", "security", "bugbounty", "tls"]
+categories = ["command-line-utilities"]
+include = ["src/", "README.md", "CHANGELOG.md", "LICENSE-*"]
+
+[dependencies]
+anstream = "1.0.1"
+anstyle = "1.0.15"
+clap = { version = "4.6.10", features = ["derive"] }
+hickory-resolver = "0.26.4"
+jiff = { version = "1.1", default-features = false, features = ["std"] }
+regex = "1.13"
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+serde_json = "1.0.157"
+tokio = { version = "1", default-features = false, features = ["rt", "time", "net"] }
+ureq = "3.6.0"
+webpki-roots = "1.0.12"
+x509-parser = "0.18"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
