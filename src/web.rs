@@ -157,7 +157,10 @@ pub fn headers(reply: &Reply, https: bool) -> Section {
             }
         }
     }
-    let csp = reply.header("content-security-policy");
+    // Several CSP headers are all enforced; the shared rules judge them together.
+    let all_csp = reply.all("content-security-policy");
+    let joined = all_csp.join(", ");
+    let csp = (!all_csp.is_empty()).then_some(joined.as_str());
     match csp {
         None => {
             if has("content-security-policy-report-only") {
@@ -168,27 +171,20 @@ pub fn headers(reply: &Reply, https: bool) -> Section {
         }
         Some(policy) => {
             s.fact("CSP", policy.chars().take(160).collect::<String>());
-            let scripts = policy
-                .split(';')
-                .find(|d| d.trim_start().starts_with("script-src"))
-                .or_else(|| {
-                    policy
-                        .split(';')
-                        .find(|d| d.trim_start().starts_with("default-src"))
-                })
-                .unwrap_or("");
-            let nonce = scripts.contains("'nonce-") || scripts.contains("'strict-dynamic'");
-            if scripts.contains("'unsafe-inline'") && !nonce {
-                s.warn("the CSP allows inline scripts ('unsafe-inline'), so it does little against XSS");
-            } else if scripts.contains("'unsafe-eval'") {
-                s.info("the CSP allows eval ('unsafe-eval')");
-            } else {
+            let weak = kindware_core::headers::csp_weaknesses(policy);
+            if weak.is_empty() {
                 s.good("Content-Security-Policy is set");
+            }
+            for w in weak {
+                if w.contains("eval") {
+                    s.info(format!("the CSP says {w}"));
+                } else {
+                    s.warn(format!("the CSP is weak: {w}"));
+                }
             }
         }
     }
-    let frames = csp.is_some_and(|p| p.contains("frame-ancestors"));
-    if !frames && !has("x-frame-options") {
+    if !kindware_core::headers::frame_protected(reply.header("x-frame-options"), csp) {
         s.warn("no X-Frame-Options or frame-ancestors: other sites can frame it (clickjacking)");
     }
     if reply
@@ -208,20 +204,13 @@ pub fn headers(reply: &Reply, https: bool) -> Section {
     {
         s.info(format!("the Server header tells its version: {server}"));
     }
-    for leak in [
-        "x-powered-by",
-        "x-aspnet-version",
-        "x-aspnetmvc-version",
-        "x-generator",
-    ] {
+    for leak in kindware_core::headers::LEAKY_HEADERS {
         if let Some(value) = reply.header(leak) {
             s.warn(format!("{leak}: {value} tells attackers what to try"));
         }
     }
     s
 }
-
-const SESSION_HINTS: &[&str] = &["sess", "sid", "auth", "token", "login", "jwt", "remember"];
 
 pub fn cookies(reply: &Reply, https: bool) -> Option<Section> {
     let all = reply.all("set-cookie");
@@ -263,9 +252,7 @@ pub fn cookies(reply: &Reply, https: bool) -> Option<Section> {
                 shown.join(", ")
             },
         );
-        let session = SESSION_HINTS
-            .iter()
-            .any(|h| name.to_ascii_lowercase().contains(h));
+        let session = kindware_core::headers::looks_like_session_cookie(&name);
         if https && !flag("secure") {
             if session {
                 s.bad(format!(
@@ -873,6 +860,39 @@ mod tests {
                 .iter()
                 .any(|f| f.text.contains("inline scripts"))
         );
+    }
+
+    #[test]
+    fn csp_rules_come_from_the_shared_core() {
+        let warns = |hs: &[(&str, &str)]| {
+            headers(&reply(hs, ""), true)
+                .findings
+                .iter()
+                .any(|f| f.text.contains("CSP is weak"))
+        };
+        // a hash makes browsers ignore 'unsafe-inline'
+        assert!(!warns(&[(
+            "Content-Security-Policy",
+            "script-src 'sha256-abc' 'unsafe-inline'"
+        )]));
+        // two headers are both enforced: the strict one holds
+        assert!(!warns(&[
+            ("Content-Security-Policy", "script-src *"),
+            ("Content-Security-Policy", "default-src 'self'"),
+        ]));
+        assert!(warns(&[("Content-Security-Policy", "script-src https:")]));
+        // frame-ancestors only counts as a directive, not as any text
+        let f = headers(
+            &reply(
+                &[(
+                    "Content-Security-Policy",
+                    "default-src 'self' https://frame-ancestors.example",
+                )],
+                "",
+            ),
+            true,
+        );
+        assert!(f.findings.iter().any(|f| f.text.contains("clickjacking")));
     }
 
     #[test]

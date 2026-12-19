@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.3 - 2026-12-19
+
+- The Content-Security-Policy, framing, leaky-header and session-cookie checks now come from `kindware-core`, the library shared by the Kindware tools, so they give the same answer everywhere.
+- Better CSP judging: several CSP headers are read together (all are enforced, so a strict one holds); a nonce, hash or `'strict-dynamic'` makes `'unsafe-inline'` harmless; `script-src https:`, `http:`, `data:` and `*` are reported as allowing scripts from any site.
+- Clickjacking: `frame-ancestors` now has to be a real directive, not just appear in the text of the policy.
+- Everything else is unchanged.
+
 ## 0.1.2 - 2026-12-11
 
 - README: updated RepoShine badge. No change to the program.

@@ -831,6 +831,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "kindware-core"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4f0cc62a027b3c9a455c40bf2707da12e13bf6b6944fe7798f21c6e8aeaa4a62"
+dependencies = [
+ "clap",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1697,13 +1708,14 @@ dependencies = [
 
 [[package]]
 name = "webdossier"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anstream",
  "anstyle",
  "clap",
  "hickory-resolver",
  "jiff",
+ "kindware-core",
  "regex",
  "rustls",
  "serde_json",
