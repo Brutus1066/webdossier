@@ -45,13 +45,18 @@ fn connect(host: &str, port: u16) -> Result<TcpStream, String> {
 }
 
 fn connect_once(host: &str, port: u16) -> Result<TcpStream, String> {
-    let address = (host, port)
-        .to_socket_addrs()
-        .map_err(|_| "the name does not resolve".to_string())?
-        .next()
-        .ok_or("the name has no address")?;
-    let stream = TcpStream::connect_timeout(&address, TIMEOUT)
-        .map_err(|e| format!("could not connect to port {port} ({})", e.kind()))?;
+    let mut addresses: Vec<_> = (host, port).to_socket_addrs().map_err(|_| "the name does not resolve".to_string())?.collect();
+    // IPv4 first: many networks still cannot reach IPv6.
+    addresses.sort_by_key(|a| a.is_ipv6());
+    addresses.dedup();
+    let mut stream = Err("the name has no address".to_string());
+    for address in addresses.iter().take(3) {
+        stream = TcpStream::connect_timeout(address, TIMEOUT).map_err(|e| format!("could not connect to port {port} ({})", e.kind()));
+        if stream.is_ok() {
+            break;
+        }
+    }
+    let stream = stream?;
     stream.set_read_timeout(Some(TIMEOUT)).ok();
     stream.set_write_timeout(Some(TIMEOUT)).ok();
     Ok(stream)
@@ -110,24 +115,16 @@ fn provider(classic: bool) -> rustls::crypto::CryptoProvider {
 /// certificate is accepted, only to read it.
 fn handshake(host: &str, port: u16, check: bool, classic: bool) -> Result<Tls, String> {
     let provider = Arc::new(provider(classic));
-    let builder = rustls::ClientConfig::builder_with_provider(provider.clone())
-        .with_safe_default_protocol_versions()
-        .map_err(|e| e.to_string())?;
+    let builder =
+        rustls::ClientConfig::builder_with_provider(provider.clone()).with_safe_default_protocol_versions().map_err(|e| e.to_string())?;
     let config = if check {
-        let roots = rustls::RootCertStore {
-            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-        };
+        let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
         builder.with_root_certificates(roots).with_no_client_auth()
     } else {
-        builder
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(AnyCertificate(provider)))
-            .with_no_client_auth()
+        builder.dangerous().with_custom_certificate_verifier(Arc::new(AnyCertificate(provider))).with_no_client_auth()
     };
-    let name = rustls::pki_types::ServerName::try_from(host.to_string())
-        .map_err(|_| "not a valid server name".to_string())?;
-    let mut connection =
-        rustls::ClientConnection::new(Arc::new(config), name).map_err(|e| e.to_string())?;
+    let name = rustls::pki_types::ServerName::try_from(host.to_string()).map_err(|_| "not a valid server name".to_string())?;
+    let mut connection = rustls::ClientConnection::new(Arc::new(config), name).map_err(|e| e.to_string())?;
     let mut stream = connect(host, port)?;
     // Driven by hand: when a certificate is refused the server may hang up
     // before the alert is sent, and that error must not hide the real one.
@@ -140,9 +137,7 @@ fn handshake(host: &str, port: u16, check: bool, classic: bool) -> Result<Tls, S
         if !connection.is_handshaking() {
             break;
         }
-        let read = connection
-            .read_tls(&mut stream)
-            .map_err(|e| format!("the connection failed during the handshake ({})", e.kind()))?;
+        let read = connection.read_tls(&mut stream).map_err(|e| format!("the connection failed during the handshake ({})", e.kind()))?;
         if read == 0 {
             return Err("the server closed the connection during the handshake".into());
         }
@@ -152,14 +147,8 @@ fn handshake(host: &str, port: u16, check: bool, classic: bool) -> Result<Tls, S
         }
     }
     let mut tls = Tls {
-        version: connection
-            .protocol_version()
-            .map(|v| format!("{v:?}").replace("TLSv1_", "TLS 1."))
-            .unwrap_or_default(),
-        cipher: connection
-            .negotiated_cipher_suite()
-            .map(|c| format!("{:?}", c.suite()))
-            .unwrap_or_default(),
+        version: connection.protocol_version().map(|v| format!("{v:?}").replace("TLSv1_", "TLS 1.")).unwrap_or_default(),
+        cipher: connection.negotiated_cipher_suite().map(|c| format!("{:?}", c.suite())).unwrap_or_default(),
         ..Tls::default()
     };
     if let Some(chain) = connection.peer_certificates() {
@@ -173,12 +162,8 @@ fn describe(error: &rustls::Error) -> String {
     use rustls::{AlertDescription, CertificateError, Error};
     match error {
         Error::InvalidCertificate(e) => match e {
-            CertificateError::Expired | CertificateError::ExpiredContext { .. } => {
-                "certificate has expired".into()
-            }
-            CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. } => {
-                "certificate is not valid yet".into()
-            }
+            CertificateError::Expired | CertificateError::ExpiredContext { .. } => "certificate has expired".into(),
+            CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. } => "certificate is not valid yet".into(),
             CertificateError::UnknownIssuer => {
                 "certificate is not signed by a trusted authority (self-signed, or the chain is incomplete)".into()
             }
@@ -203,20 +188,10 @@ fn parse(der: &[u8]) -> Option<Certificate> {
             .next()
             .and_then(|c| c.as_str().ok())
             .map(str::to_string)
-            .or_else(|| {
-                n.iter_organization()
-                    .next()
-                    .and_then(|o| o.as_str().ok())
-                    .map(str::to_string)
-            })
+            .or_else(|| n.iter_organization().next().and_then(|o| o.as_str().ok()).map(str::to_string))
             .unwrap_or_else(|| n.to_string())
     };
-    let issuer_org = cert
-        .issuer()
-        .iter_organization()
-        .next()
-        .and_then(|o| o.as_str().ok())
-        .map(str::to_string);
+    let issuer_org = cert.issuer().iter_organization().next().and_then(|o| o.as_str().ok()).map(str::to_string);
     let issuer_cn = name(cert.issuer());
     let issuer = match issuer_org {
         Some(org) if org != issuer_cn => format!("{org} ({issuer_cn})"),
@@ -227,7 +202,7 @@ fn parse(der: &[u8]) -> Option<Certificate> {
         for general in &alt.value.general_names {
             match general {
                 GeneralName::DNSName(n) => names.push(n.to_string()),
-                GeneralName::IPAddress(bytes) => names.push(format!("{bytes:?}")),
+                GeneralName::IPAddress(bytes) => names.push(address(bytes)),
                 _ => {}
             }
         }
@@ -250,10 +225,32 @@ fn parse(der: &[u8]) -> Option<Certificate> {
     })
 }
 
+fn address(bytes: &[u8]) -> String {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+    if let Ok(v4) = <[u8; 4]>::try_from(bytes) {
+        Ipv4Addr::from(v4).to_string()
+    } else if let Ok(v6) = <[u8; 16]>::try_from(bytes) {
+        Ipv6Addr::from(v6).to_string()
+    } else {
+        "an unreadable address".into()
+    }
+}
+
+/// How late a renewal is when `left` seconds of a certificate's `life` remain. Programs renew
+/// with a third of the life left: 30 days for one of 90 days, 2 for one of 6.
+fn renewal(left: i64, life: i64) -> Option<crate::model::Level> {
+    const DAY: i64 = 86_400;
+    if left < (life * 15 / 100).min(7 * DAY) {
+        Some(crate::model::Level::Bad)
+    } else if left < (life * 3 / 10).min(14 * DAY) {
+        Some(crate::model::Level::Warn)
+    } else {
+        None
+    }
+}
+
 fn oid_name(oid: &x509_parser::der_parser::oid::Oid) -> String {
-    x509_parser::objects::oid2sn(oid, x509_parser::objects::oid_registry())
-        .map(str::to_string)
-        .unwrap_or_else(|_| oid.to_id_string())
+    x509_parser::objects::oid2sn(oid, x509_parser::objects::oid_registry()).map(str::to_string).unwrap_or_else(|_| oid.to_id_string())
 }
 
 /// A TLS 1.0 or 1.1 ClientHello with the ciphers such servers use.
@@ -268,16 +265,12 @@ fn old_hello(host: &str, minor: u8) -> Vec<u8> {
     ext.extend((name.len() as u16).to_be_bytes());
     ext.extend(name);
     // supported_groups: x25519, secp256r1, secp384r1
-    ext.extend([
-        0x00, 0x0a, 0x00, 0x08, 0x00, 0x06, 0x00, 0x1d, 0x00, 0x17, 0x00, 0x18,
-    ]);
+    ext.extend([0x00, 0x0a, 0x00, 0x08, 0x00, 0x06, 0x00, 0x1d, 0x00, 0x17, 0x00, 0x18]);
     // ec_point_formats: uncompressed
     ext.extend([0x00, 0x0b, 0x00, 0x02, 0x01, 0x00]);
     // renegotiation_info
     ext.extend([0xff, 0x01, 0x00, 0x01, 0x00]);
-    let ciphers: [u16; 9] = [
-        0xc013, 0xc014, 0xc009, 0xc00a, 0x002f, 0x0035, 0x000a, 0x0033, 0x0039,
-    ];
+    let ciphers: [u16; 9] = [0xc013, 0xc014, 0xc009, 0xc00a, 0x002f, 0x0035, 0x000a, 0x0033, 0x0039];
     let mut body = vec![0x03, minor];
     body.extend((0..32u8).map(|i| i.wrapping_mul(37).wrapping_add(11)));
     body.push(0); // no session id
@@ -312,10 +305,9 @@ fn probe_old(host: &str, port: u16, minor: u8) -> Option<bool> {
         match stream.read(&mut answer[got..]) {
             Ok(0) => break,
             Ok(n) => got += n,
-            // A server that hangs up or waits is refusing.
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::ConnectionReset) => break,
-            Err(_) if got == 0 => return Some(false),
-            Err(_) => break,
+            // A server that hangs up is refusing; silence says nothing.
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted) => break,
+            Err(_) => return None,
         }
     }
     Some(accepts_old(&answer[..got], minor))
@@ -324,7 +316,8 @@ fn probe_old(host: &str, port: u16, minor: u8) -> Option<bool> {
 pub fn inspect(host: &str, port: u16) -> Result<Tls, String> {
     // A server that drops the big post-quantum hello gets a classic one.
     let mut classic = false;
-    let dropped = |r: &Result<Tls, String>| matches!(r, Err(why) if why.starts_with("the connection failed") || why.starts_with("the server closed"));
+    let dropped =
+        |r: &Result<Tls, String>| matches!(r, Err(why) if why.starts_with("the connection failed") || why.starts_with("the server closed"));
     let mut first = handshake(host, port, true, false);
     if dropped(&first) {
         // Perhaps only a dropped connection: the same hello once more.
@@ -355,7 +348,7 @@ pub fn inspect(host: &str, port: u16) -> Result<Tls, String> {
 }
 
 /// What the TLS look found, judged.
-pub fn section(result: Result<Tls, String>, host: &str, now: i64) -> crate::model::Section {
+pub fn section(result: Result<Tls, String>, now: i64) -> crate::model::Section {
     use crate::model::Section;
     let tls = match result {
         Ok(tls) => tls,
@@ -367,40 +360,30 @@ pub fn section(result: Result<Tls, String>, host: &str, now: i64) -> crate::mode
     if let Some(cert) = &tls.certificate {
         s.fact("issued to", cert.subject.clone());
         s.fact("issued by", cert.issuer.clone());
-        let mut names = cert
-            .names
-            .iter()
-            .take(6)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(", ");
+        let mut names = cert.names.iter().take(6).cloned().collect::<Vec<_>>().join(", ");
         if cert.names.len() > 6 {
             names.push_str(&format!(" (+{})", cert.names.len() - 6));
         }
         s.fact("names", names);
-        s.fact(
-            "key",
-            format!("{}, signed with {}", cert.key, cert.signature),
-        );
+        s.fact("key", format!("{}, signed with {}", cert.key, cert.signature));
         let days = (cert.not_after - now).div_euclid(86_400);
-        let until = jiff::Timestamp::from_second(cert.not_after)
-            .map(|t| t.to_string()[..10].to_string())
-            .unwrap_or_default();
-        s.fact("valid until", format!("{until} ({days} days)"));
-        if days < 0 {
-            s.bad("the certificate has expired");
-        } else if days < 7 {
-            s.bad(format!("the certificate expires in {days} days"));
-        } else if days < 14 {
-            s.warn(format!("the certificate expires in {days} days"));
+        let until = jiff::Timestamp::from_second(cert.not_after).map(|t| t.to_string()[..10].to_string()).unwrap_or_default();
+        s.fact("valid until", if days < 0 { until } else { format!("{until} ({days} days)") });
+        let left = cert.not_after - now;
+        let text = match left / 3600 {
+            hours if hours < 48 => format!("the certificate expires in {hours} hours"),
+            hours => format!("the certificate expires in {} days", hours / 24),
+        };
+        match renewal(left, cert.not_after - cert.not_before) {
+            _ if left <= 0 => s.bad("the certificate has expired"),
+            Some(crate::model::Level::Bad) => s.bad(text),
+            Some(_) => s.warn(text),
+            None => {}
         }
         if cert.signature.to_ascii_lowercase().contains("sha1") {
             s.bad("the certificate is signed with SHA-1, which browsers reject");
         }
-        if let Some(bits) = cert
-            .key
-            .strip_prefix("RSA ")
-            .and_then(|b| b.parse::<u32>().ok())
+        if let Some(bits) = cert.key.strip_prefix("RSA ").and_then(|b| b.parse::<u32>().ok())
             && bits < 2048
         {
             s.bad(format!("the RSA key has only {bits} bits"));
@@ -409,7 +392,6 @@ pub fn section(result: Result<Tls, String>, host: &str, now: i64) -> crate::mode
         if wildcard {
             s.info("a wildcard certificate: one stolen key covers every subdomain");
         }
-        let _ = host;
     }
     match &tls.invalid {
         Some(why) => {
@@ -424,25 +406,17 @@ pub fn section(result: Result<Tls, String>, host: &str, now: i64) -> crate::mode
         s.good("TLS 1.3 is offered");
     }
     if tls.classic_only {
-        s.warn(
-            "the server drops TLS hellos with a post-quantum key share, as current browsers send",
-        );
+        s.warn("the server drops TLS hellos with a post-quantum key share, as current browsers send");
     }
     match (tls.tls10, tls.tls11) {
         (Some(true), _) | (_, Some(true)) => {
-            let old: Vec<&str> = [(tls.tls10, "1.0"), (tls.tls11, "1.1")]
-                .iter()
-                .filter(|(on, _)| *on == Some(true))
-                .map(|(_, v)| *v)
-                .collect();
+            let old: Vec<&str> =
+                [(tls.tls10, "1.0"), (tls.tls11, "1.1")].iter().filter(|(on, _)| *on == Some(true)).map(|(_, v)| *v).collect();
             let verb = if old.len() > 1 { "are" } else { "is" };
-            s.warn(format!(
-                "old TLS {} {verb} still accepted",
-                old.join(" and ")
-            ));
+            s.warn(format!("old TLS {} {verb} still accepted", old.join(" and ")));
         }
         (Some(false), Some(false)) => s.good("old TLS 1.0 and 1.1 are refused"),
-        _ => {}
+        _ => s.unread("whether old TLS 1.0 and 1.1 are accepted: no clear answer"),
     }
     s
 }
@@ -465,10 +439,25 @@ mod tests {
     }
 
     #[test]
+    fn a_short_certificate_is_not_late() {
+        use crate::model::Level;
+        const DAY: i64 = 86_400;
+        for (life, left, want) in [
+            (90, 20, None),
+            (90, 13, Some(Level::Warn)),
+            (90, 6, Some(Level::Bad)),
+            (45, 14, None),
+            (6, 2, None),
+            (6, 1, Some(Level::Warn)),
+        ] {
+            assert_eq!(renewal(left * DAY, life * DAY), want, "{life} {left}");
+        }
+        assert_eq!((address(&[1, 2, 3, 4]), address(&[0; 16]).as_str()), ("1.2.3.4".into(), "::"));
+    }
+
+    #[test]
     fn answers_to_old_hellos() {
-        let hello_back = [
-            0x16, 0x03, 0x01, 0x00, 0x40, 0x02, 0x00, 0x00, 0x3c, 0x03, 0x01,
-        ];
+        let hello_back = [0x16, 0x03, 0x01, 0x00, 0x40, 0x02, 0x00, 0x00, 0x3c, 0x03, 0x01];
         assert!(accepts_old(&hello_back, 1));
         assert!(!accepts_old(&hello_back, 2));
         let alert = [0x15, 0x03, 0x01, 0x00, 0x02, 0x02, 0x46];

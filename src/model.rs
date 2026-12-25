@@ -30,16 +30,15 @@ pub struct Section {
     pub title: &'static str,
     pub facts: Vec<(String, String)>,
     pub findings: Vec<Finding>,
+    /// Parts of the check that could not be done, and why.
+    pub unread: Vec<String>,
     /// The check could not be done at all.
     pub error: Option<String>,
 }
 
 impl Section {
     pub fn new(title: &'static str) -> Self {
-        Self {
-            title,
-            ..Self::default()
-        }
+        Self { title, ..Self::default() }
     }
 
     pub fn fact(&mut self, name: &str, value: impl Into<String>) {
@@ -63,18 +62,20 @@ impl Section {
     }
 
     fn add(&mut self, level: Level, text: impl Into<String>) {
-        self.findings.push(Finding {
-            level,
-            text: text.into(),
-        });
+        self.findings.push(Finding { level, text: text.into() });
     }
 
     pub fn failed(title: &'static str, why: impl Into<String>) -> Self {
-        Self {
-            title,
-            error: Some(why.into()),
-            ..Self::default()
-        }
+        Self { title, error: Some(why.into()), ..Self::default() }
+    }
+
+    pub fn unread(&mut self, why: impl Into<String>) {
+        self.unread.push(why.into());
+    }
+
+    /// Something in it could not be checked.
+    pub fn is_unread(&self) -> bool {
+        self.error.is_some() || !self.unread.is_empty()
     }
 
     pub fn worst(&self) -> Option<Level> {

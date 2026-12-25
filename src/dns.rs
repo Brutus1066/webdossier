@@ -39,13 +39,10 @@ pub struct SystemDns {
 
 impl SystemDns {
     pub fn new() -> Result<Self, String> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| format!("could not start DNS lookups: {e}"))?;
+        let runtime =
+            tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| format!("could not start DNS lookups: {e}"))?;
         let resolver = runtime.block_on(async {
-            let mut builder = hickory_resolver::Resolver::builder_tokio()
-                .map_err(|e| format!("could not read the DNS settings: {e}"))?;
+            let mut builder = hickory_resolver::Resolver::builder_tokio().map_err(|e| format!("could not read the DNS settings: {e}"))?;
             let options = builder.options_mut();
             options.timeout = TIMEOUT;
             options.attempts = 2;
@@ -53,20 +50,10 @@ impl SystemDns {
             // Big TXT answers (SPF, verifications) fit in one UDP reply; many
             // home routers do not answer DNS over TCP.
             options.edns0 = true;
-            builder
-                .build()
-                .map_err(|e| format!("could not start DNS lookups: {e}"))
+            builder.build().map_err(|e| format!("could not start DNS lookups: {e}"))
         })?;
-        let doh = ureq::Agent::config_builder()
-            .https_only(true)
-            .timeout_global(Some(TIMEOUT * 2))
-            .build()
-            .into();
-        Ok(Self {
-            resolver,
-            runtime,
-            doh,
-        })
+        let doh = ureq::Agent::config_builder().https_only(true).timeout_global(Some(TIMEOUT * 2)).build().into();
+        Ok(Self { resolver, runtime, doh })
     }
 }
 
@@ -102,12 +89,7 @@ pub fn doh_answer(body: &str, kind: &str) -> Answer {
         .filter_map(|r| r["data"].as_str())
         .map(|data| match kind {
             // "part one" "part two" is one record.
-            "TXT" => data
-                .trim()
-                .trim_matches('"')
-                .split("\" \"")
-                .collect::<String>()
-                .replace("\\\"", "\""),
+            "TXT" => data.trim().trim_matches('"').split("\" \"").collect::<String>().replace("\\\"", "\""),
             "NS" | "CNAME" | "PTR" => host(data),
             "MX" => match data.split_once(' ') {
                 Some((pref, name)) => format!("{pref} {}", exchange(name)),
@@ -118,22 +100,12 @@ pub fn doh_answer(body: &str, kind: &str) -> Answer {
         .collect();
     records.sort();
     records.dedup();
-    if records.is_empty() {
-        Answer::Empty
-    } else {
-        Answer::Records(records)
-    }
+    if records.is_empty() { Answer::Empty } else { Answer::Records(records) }
 }
 
 impl SystemDns {
     fn over_https(&self, name: &str, kind: &str) -> Answer {
-        let response = self
-            .doh
-            .get(DOH)
-            .query("name", name)
-            .query("type", kind)
-            .header("Accept", "application/dns-json")
-            .call();
+        let response = self.doh.get(DOH).query("name", name).query("type", kind).header("Accept", "application/dns-json").call();
         match response {
             Ok(mut r) => match r.body_mut().read_to_string() {
                 Ok(body) => doh_answer(&body, kind),
@@ -188,9 +160,7 @@ impl SystemDns {
             }
         };
         let resolver = self.resolver.clone();
-        let result = self.runtime.block_on(async move {
-            tokio::time::timeout(TIMEOUT * 3, resolver.lookup(query, kind)).await
-        });
+        let result = self.runtime.block_on(async move { tokio::time::timeout(TIMEOUT * 3, resolver.lookup(query, kind)).await });
         match result {
             Ok(Ok(found)) => {
                 let mut records: Vec<String> = found
@@ -206,21 +176,13 @@ impl SystemDns {
                         RData::MX(mx) => {
                             format!("{} {}", mx.preference, exchange(&mx.exchange.to_ascii()))
                         }
-                        RData::TXT(txt) => txt
-                            .txt_data
-                            .iter()
-                            .map(|part| String::from_utf8_lossy(part).into_owned())
-                            .collect::<String>(),
+                        RData::TXT(txt) => txt.txt_data.iter().map(|part| String::from_utf8_lossy(part).into_owned()).collect::<String>(),
                         other => other.to_string(),
                     })
                     .collect();
                 records.sort();
                 records.dedup();
-                if records.is_empty() {
-                    Answer::Empty
-                } else {
-                    Answer::Records(records)
-                }
+                if records.is_empty() { Answer::Empty } else { Answer::Records(records) }
             }
             Ok(Err(NetError::Dns(DnsError::NoRecordsFound(none)))) => {
                 if none.response_code == ResponseCode::NXDomain {
@@ -257,17 +219,11 @@ mod tests {
             {"name":"github.com","type":5,"data":"other.example."}]}"#;
         assert_eq!(
             doh_answer(body, "TXT"),
-            Answer::Records(vec![
-                "MS=ms58704441".into(),
-                "v=spf1 ip4:192.30.252.0/22 include:_netblocks.google.com -all".into()
-            ])
+            Answer::Records(vec!["MS=ms58704441".into(), "v=spf1 ip4:192.30.252.0/22 include:_netblocks.google.com -all".into()])
         );
         assert_eq!(doh_answer(r#"{"Status":3}"#, "TXT"), Answer::Missing);
         assert_eq!(
-            doh_answer(
-                r#"{"Status":0,"Answer":[{"type":15,"data":"10 MX.Example.COM."}]}"#,
-                "MX"
-            ),
+            doh_answer(r#"{"Status":0,"Answer":[{"type":15,"data":"10 MX.Example.COM."}]}"#, "MX"),
             Answer::Records(vec!["10 mx.example.com".into()])
         );
     }
@@ -285,21 +241,14 @@ pub mod fake {
 
     impl FakeDns {
         pub fn set(&mut self, name: &str, kind: &str, records: &[&str]) {
-            let answer = if records.is_empty() {
-                Answer::Empty
-            } else {
-                Answer::Records(records.iter().map(|r| r.to_string()).collect())
-            };
+            let answer = if records.is_empty() { Answer::Empty } else { Answer::Records(records.iter().map(|r| r.to_string()).collect()) };
             self.answers.insert((name.into(), kind.into()), answer);
         }
     }
 
     impl Lookup for FakeDns {
         fn lookup(&self, name: &str, kind: &str) -> Answer {
-            self.answers
-                .get(&(name.to_string(), kind.to_string()))
-                .cloned()
-                .unwrap_or(Answer::Empty)
+            self.answers.get(&(name.to_string(), kind.to_string())).cloned().unwrap_or(Answer::Empty)
         }
     }
 }
